@@ -1,0 +1,15 @@
+meta {
+  name: 11 Reject unknown type
+  type: http
+  seq: 11
+}
+
+get {
+  url: {{baseUrl}}/api/fridge-items?food_type=Unknown
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: 400
+}

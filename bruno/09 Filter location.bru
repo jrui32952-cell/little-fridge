@@ -1,0 +1,15 @@
+meta {
+  name: 09 Filter location
+  type: http
+  seq: 9
+}
+
+get {
+  url: {{baseUrl}}/api/fridge-items?location=Freezer
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: 200
+}

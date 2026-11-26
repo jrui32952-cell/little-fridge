@@ -1,0 +1,29 @@
+meta {
+  name: 06 Reject blank name
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/fridge-item
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "   ",
+    "quantity": 1,
+    "food_type": "Puree",
+    "unit": "pouch",
+    "location": "Cupboard"
+  }
+}
+
+assert {
+  res.status: 400
+}

@@ -1,0 +1,15 @@
+meta {
+  name: 07 Reject malformed ID
+  type: http
+  seq: 7
+}
+
+delete {
+  url: {{baseUrl}}/api/fridge-item?id=not-an-id
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: 400
+}

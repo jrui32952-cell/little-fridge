@@ -1,0 +1,15 @@
+meta {
+  name: 10 Filter combined
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{baseUrl}}/api/fridge-items?food_type=Puree&location=Cupboard
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: 200
+}
