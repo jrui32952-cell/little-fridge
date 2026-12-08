@@ -3,6 +3,7 @@ import { authenticate } from './auth.js';
 import { connectDatabase } from './database.js';
 import { FridgeItem } from './models.js';
 import { createHandlers } from './handlers.js';
+import { reportApiFailure } from './api-diagnostics.js';
 
 const schema = new mongoose.Schema({
   ownerSub: { type: String, required: true },
@@ -37,7 +38,10 @@ export function createProtectedHandlers({ identify = authenticate, connect = con
         findByIdAndDelete: itemId => model.findOneAndDelete({ _id: itemId, householdId })
       };
       return createHandlers({ connect: async () => {}, model: scoped })[operation](request);
-    } catch { return json({ error: 'Unable to access the household. Please try again.' }, 503); }
+    } catch (error) {
+      reportApiFailure('Household inventory', error);
+      return json({ error: 'Unable to access the household. Please try again.' }, 503);
+    }
   }
   return {
     list: request => run(request, 'list'),
@@ -57,7 +61,10 @@ export function createProtectedHandlers({ identify = authenticate, connect = con
         }
         const homes = await households.find({ 'members.sub': user.sub }).lean();
         return json({ households: homes.map(home => ({ id: String(home._id), name: home.name, role: home.members.find(member => member.sub === user.sub).role })) });
-      } catch { return json({ error: 'Unable to load household access. Please try again.' }, 503); }
+      } catch (error) {
+        reportApiFailure('Household session', error);
+        return json({ error: 'Unable to load household access. Please try again.' }, 503);
+      }
     }
   };
 }
