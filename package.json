@@ -9,9 +9,12 @@
   "scripts": {
     "dev": "npx netlify-cli dev",
     "test": "node --test",
-    "preview": "node scripts/preview.mjs"
+    "preview": "node scripts/preview.mjs",
+    "build": "node scripts/build.mjs"
   },
   "dependencies": {
+    "@auth0/auth0-spa-js": "^2.31.0",
+    "jose": "^6.3.0",
     "mongoose": "^9.12.0"
   },
   "devDependencies": {

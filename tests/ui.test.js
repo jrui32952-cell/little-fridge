@@ -7,7 +7,7 @@ import * as options from '../public/options.js';
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/, '');
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
-async function setup(seed = []) {
+async function setup(seed = [], access = {role:'admin',headers:async()=>({})}) {
   const records = new Map(seed.map(item => [item._id,item])); let seq=0;
   const state = { failRead:false, failWrite:false };
   const model = {
@@ -18,7 +18,7 @@ async function setup(seed = []) {
   };
   const handlers=createHandlers({connect:async()=>{},model});
   const dom = new JSDOM(html,{url:'http://localhost',runScripts:'outside-only',pretendToBeVisual:true});
-  const {window:w}=dom;w.scrollTo=()=>{};w.confirm=()=>true;
+  const {window:w}=dom;w.fridgeAuthReady=Promise.resolve(access);w.scrollTo=()=>{};w.confirm=()=>true;
   w.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
   w.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new w.Event('close'));};
   w.fetch=async(url,opts={})=>{

@@ -1,4 +1,5 @@
 import { FOOD_TYPES, LOCATIONS, UNITS, TYPE_LABELS, quantityLabel } from './options.js';
+const access = await (window.fridgeAuthReady || Promise.resolve(null));
 const $ = selector => document.querySelector(selector);
 const form = $('#food-form');
 const fields = [...form.querySelectorAll('input, select')];
@@ -25,7 +26,9 @@ async function api(url, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal, cache: 'no-store' });
+    if (!access) throw new Error('Sign in to access your household.');
+    const headers = { ...options.headers, ...await access.headers() };
+    const response = await fetch(url, { ...options, headers, signal: controller.signal, cache: 'no-store' });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new Error(data?.error || 'The request could not be completed. Please try again.');
     if (data === null) throw new Error('Unexpected server response. Please try again.');
@@ -37,6 +40,7 @@ async function api(url, options = {}) {
   } finally { clearTimeout(timer); }
 }
 function showView(view) {
+  if (!access) return;
   $('#inventory-view').hidden = view !== 'inventory';
   $('#form-view').hidden = view !== 'form';
   document.body.dataset.view = view;
@@ -120,11 +124,12 @@ function render() {
     const edit = node.querySelector('.edit-item'), remove = node.querySelector('.remove-item');
     edit.setAttribute('aria-label', `Edit ${item.name}`); remove.setAttribute('aria-label', `Remove ${item.name}`);
     edit.disabled = remove.disabled = busy;
+    remove.hidden = access?.role !== 'admin';
     edit.addEventListener('click', () => editFood(item, edit));
     remove.addEventListener('click', () => {
       if (busy) return;
       pendingDelete = { item, trigger: remove };
-      $('#delete-description').textContent = `Remove “${item.name}” from the shared inventory? This cannot be undone.`;
+      $('#delete-description').textContent = `Remove “${item.name}” from this household inventory? This cannot be undone.`;
       dialog.showModal(); $('#cancel-delete').focus();
     });
     fragment.append(node);
@@ -199,5 +204,5 @@ $('#confirm-delete').addEventListener('click', async () => {
   finally { setBusy(false); $('#inventory-heading').focus(); }
 });
 setBusy(true);
-await loadItems();
+if (access) await loadItems();
 setBusy(false);

@@ -37,7 +37,7 @@ const server = http.createServer(async (req,res) => {
     const target=path.resolve(publicRoot, '.'+decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
     if (!target.startsWith(publicRoot)) { res.writeHead(403);res.end();return; }
     let bytes=await readFile(target);
-    if (path.extname(target)==='.html') bytes=Buffer.from(bytes.toString().replace('<body>','<body><aside style="padding:8px 16px;text-align:center;background:#e5edf5;font:12px Arial">Temporary preview · records held in memory · no MongoDB connection</aside>'));
+    if (path.extname(target)==='.html') bytes=Buffer.from(bytes.toString().replace('<body>','<body data-preview="true"><aside style="padding:8px 16px;text-align:center;background:#e5edf5;font:12px Arial">Temporary preview · records held in memory · no MongoDB connection</aside>'));
     res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});res.end(bytes);
   } catch {res.writeHead(404);res.end('Not found');}
 });

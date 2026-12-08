@@ -1,3 +1,3 @@
-import { createHandlers } from '../../server/handlers.js';
-export default createHandlers().list;
+import { createProtectedHandlers } from '../../server/access.js';
+export default createProtectedHandlers().list;
 export const config = { path: '/api/fridge-items' };

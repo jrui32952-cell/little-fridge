@@ -3,17 +3,25 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#fff2b2">
   <title>The Little Fridge · Food inventory</title>
-  <link rel="stylesheet" href="/styles.css"><script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/styles.css"><script defer src="/vendor/auth0-spa-js.js"></script><script type="module" src="/auth.js"></script><script type="module" src="/app.js"></script>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 40'%3E%3Crect x='3' y='2' width='26' height='35' rx='5' fill='%23a8c6e7' stroke='%23303b38'/%3E%3Cpath d='M3 16h26M9 8v4m0 10v7' stroke='%23303b38'/%3E%3C/svg%3E">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header"><div class="header-inner"><button id="home" class="brand" type="button" aria-label="The Little Fridge inventory"><svg viewBox="0 0 32 40" aria-hidden="true"><rect x="3" y="2" width="26" height="35" rx="5"/><path d="M3 16h26M9 8v4m0 10v7"/></svg><span>THE LITTLE FRIDGE</span></button><span class="header-note">A little more organised.</span></div></header>
   <main id="main" class="wrap">
-    <section id="inventory-view" aria-labelledby="inventory-heading">
-      <div class="view-meta"><span class="badge">Shared demo</span><button id="refresh-list" type="button" class="text-button">Refresh</button></div>
+    <section id="auth-view" aria-labelledby="auth-heading">
+      <h1 id="auth-heading">Your household, together.</h1><p class="intro">Keep food records organised for the people you care for.</p>
+      <p id="auth-status" class="status" role="status">Preparing secure login…</p>
+      <button id="sign-in" class="button primary" disabled>Sign in with Auth0</button>
+      <button id="create-household" class="button primary" hidden>Create my household</button>
+      <button id="auth-logout" class="text-button sign-out" hidden>Log out</button>
+    </section>
+    <div id="account-bar" hidden><label for="household-select">Household</label><select id="household-select"></select><span id="account-role" class="badge"></span><button class="text-button sign-out">Log out</button></div>
+    <section hidden id="inventory-view" aria-labelledby="inventory-heading">
+      <div class="view-meta"><span class="badge">Household inventory</span><button id="refresh-list" type="button" class="text-button">Refresh</button></div>
       <div class="title-row"><h1 id="inventory-heading" tabindex="-1">My food</h1><span class="badge" id="food-count">— items</span></div>
-      <p class="intro">Check what you have before you shop.</p><p class="demo-note">Demo inventory · Shared by all visitors.</p>
+      <p class="intro">Check what you have before you shop.</p><p class="demo-note">Only members of this household can access these records.</p>
       <div class="filters" aria-label="Filter inventory">
         <div id="type-filters" class="chips" role="group" aria-label="Food type"></div>
         <label class="sr-only" for="location-filter">Filter by storage location</label><select id="location-filter"><option value="">All locations</option><option>Fridge</option><option>Freezer</option><option>Cupboard</option></select>
