@@ -30,6 +30,10 @@ export function createProtectedHandlers({ identify = authenticate, connect = con
       const membership = home?.members.find(member => member.sub === user.sub);
       if (!membership || !['admin', 'caregiver'].includes(membership.role)) return json({ error: 'Household access required.' }, 403);
       if (request.method === 'DELETE' && membership.role !== 'admin') return json({ error: 'Only an administrator can remove food.' }, 403);
+      if(operation === 'members') {
+        if(request.method !== 'GET') return json({error:'Method not allowed.'},405);
+        return json({ members:home.members.map(m=>({you:m.sub===user.sub, name:m.sub===user.sub?'You':'Caregiver',role:m.role})) });
+      }
       const householdId = home._id;
       const scoped = {
         find: filter => model.find({ ...filter, householdId }),
@@ -45,6 +49,7 @@ export function createProtectedHandlers({ identify = authenticate, connect = con
   }
   return {
     list: request => run(request, 'list'),
+    members: request => run(request, 'members'),
     item: request => run(request, 'item'),
     async session(request) {
       if (!['GET', 'POST'].includes(request.method)) return json({ error: 'Method not allowed.' }, 405);

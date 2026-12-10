@@ -39,7 +39,7 @@ export function createHandlers({ connect = connectDatabase, model = FridgeItem }
           try { body = await request.json(); } catch { return json({ error: 'Send valid JSON.' }, 400); }
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'Send a JSON object.' }, 400);
           if (typeof body.name !== 'string' || !['number', 'string'].includes(typeof body.quantity) || (typeof body.quantity === 'string' && !body.quantity.trim())) return json({ error: 'Enter a food name and a whole-number quantity.' }, 400);
-          const editable = ['name', 'quantity', 'food_type', 'unit', 'location'];
+          const editable = ['name', 'quantity', 'food_type', 'unit', 'location', 'photo', 'recipient', 'note', 'preparedOn', 'openedOn', 'expiresOn'];
           fields = Object.fromEntries(editable.map(key => [key, body[key]]));
           const candidate = new FridgeItem(fields);
           await candidate.validate();
@@ -54,7 +54,7 @@ export function createHandlers({ connect = connectDatabase, model = FridgeItem }
         const item = await model.findByIdAndDelete(id);
         return item ? json({ message: 'Food removed.', id: String(item._id) }) : json({ error: 'This food is no longer in the list. Refresh the inventory.' }, 404);
       } catch (error) {
-        if (error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError) return json({ error: 'Check the food name, whole quantity (1–999), food type, unit and storage location.' }, 400);
+        if (error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError) return json({ error: 'Check the food name, whole quantity (0–999), food type, unit and storage location.' }, 400);
         reportApiFailure(request.method, error);
         return json({ error: 'Unable to save changes. Please try again.' }, 503);
       }

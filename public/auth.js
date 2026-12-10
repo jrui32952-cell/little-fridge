@@ -1,5 +1,5 @@
 const $ = selector => document.querySelector(selector);
-const hidePrivate = () => { $('#inventory-view').hidden = true; $('#form-view').hidden = true; };
+const hidePrivate = () => { $('#inventory-view').hidden = true; $('#form-view').hidden = true; for (const s of document.querySelectorAll('main>section')) if (s.id !== 'auth-view') s.hidden=true; };
 hidePrivate();
 window.fridgeAuthReady = (async () => {
   // Only the separate localhost preview server injects this marker.
