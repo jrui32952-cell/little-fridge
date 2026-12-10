@@ -1,3 +1,3 @@
-import { createProtectedHandlers } from '../../server/access.js';
-export default createProtectedHandlers().members;
+import { createMembershipHandlers } from '../../server/membership.js';
+export default createMembershipHandlers().members;
 export const config = { path: '/api/members' };

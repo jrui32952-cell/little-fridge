@@ -8,7 +8,9 @@ import { reportApiFailure } from './api-diagnostics.js';
 const schema = new mongoose.Schema({
   ownerSub: { type: String, required: true },
   name: { type: String, default: 'My household' },
-  members: [{ _id: false, sub: { type: String, required: true }, role: { type: String, enum: ['admin', 'caregiver'], required: true } }]
+  members: [{ _id: false, sub: { type: String, required: true }, role: { type: String, enum: ['admin', 'caregiver'], required: true }, name: { type: String, maxlength: 80, default: '' } }],
+  aiUsage: { day: String, count: { type: Number, default: 0 } },
+  invitations: [{ tokenHash: { type: String, required: true }, label: { type: String, maxlength: 80 }, status: { type: String, enum: ['pending', 'accepted', 'cancelled'], default: 'pending' }, expiresAt: { type: Date, required: true } }]
 }, { collection: 'p3_households', timestamps: true, autoIndex: false });
 schema.index({ ownerSub: 1 }, { unique: true });
 export const Household = mongoose.models.Household || mongoose.model('Household', schema);

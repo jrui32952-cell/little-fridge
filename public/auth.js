@@ -1,6 +1,8 @@
 const $ = selector => document.querySelector(selector);
-const hidePrivate = () => { $('#inventory-view').hidden = true; $('#form-view').hidden = true; for (const s of document.querySelectorAll('main>section')) if (s.id !== 'auth-view') s.hidden=true; };
+const hidePrivate = () => { $('#account-bar').hidden = true; $('#inventory-view').hidden = true; $('#form-view').hidden = true; for (const s of document.querySelectorAll('main>section')) if (s.id !== 'auth-view') s.hidden=true; };
 hidePrivate();
+const inviteHash = /^#invite=([a-f\d]{64})$/i.exec(location.hash);
+if (inviteHash) { sessionStorage.setItem('fridge-invitation', inviteHash[1]); history.replaceState({}, '', location.pathname + location.search); }
 window.fridgeAuthReady = (async () => {
   // Only the separate localhost preview server injects this marker.
   // Production APIs still verify every request independently.
@@ -17,6 +19,7 @@ window.fridgeAuthReady = (async () => {
       try { await client.loginWithRedirect(); }
       catch { $('#auth-status').textContent = 'Unable to start login. Please try again.'; }
     };
+    $('#sign-in').disabled = false;
     const query = new URLSearchParams(location.search);
     if (query.has('error')) {
       history.replaceState({}, '', location.pathname);
@@ -28,13 +31,37 @@ window.fridgeAuthReady = (async () => {
       finally { history.replaceState({}, '', location.pathname); }
     }
     $('#sign-in').disabled = false;
-    if (!await client.isAuthenticated()) { $('#auth-status').textContent = 'Sign in to open your household inventory.'; return null; }
+    const pendingInvitation = sessionStorage.getItem('fridge-invitation');
+    const showJoin = () => { hidePrivate(); $('#auth-view').hidden = true; $('#join-view').hidden = false; $('#join-cancel').onclick = () => { sessionStorage.removeItem('fridge-invitation'); location.replace(location.origin); }; };
+    if (!await client.isAuthenticated()) {
+      $('#auth-status').textContent = 'Sign in to open your household inventory.';
+      if (pendingInvitation) { showJoin(); $('#join-summary').textContent = 'Sign in to review this care space invitation.'; $('#join-sign-in').hidden = false; $('#join-sign-in').onclick = () => client.loginWithRedirect(); }
+      return null;
+    }
     for (const button of document.querySelectorAll('.sign-out')) button.onclick = () => { hidePrivate(); return client.logout({ logoutParams: { returnTo: location.origin } }); };
     async function bearer() { return { Authorization: `Bearer ${await client.getTokenSilently()}` }; }
     async function getHomes(method = 'GET') {
       const response = await fetch('/api/session', { method, headers: await bearer(), cache: 'no-store' });
       if (!response.ok) throw new Error();
       return (await response.json()).households;
+    }
+    if (pendingInvitation) {
+      showJoin();
+      async function invitation(action) {
+        const response = await fetch('/api/invitation', { method: 'POST', headers: { ...await bearer(), 'Content-Type': 'application/json' }, body: JSON.stringify({ token: pendingInvitation, action, name: $('#join-name').value }), cache: 'no-store' });
+        const data = await response.json(); if (!response.ok) throw Error(data.error || 'Unable to review invitation.'); return data;
+      }
+      try {
+        const invite = await invitation('preview');
+        $('#join-summary').textContent = 'Join ' + invite.name + ' as a caregiver. You can view, add and update food records.';
+        $('#join-accept').hidden = false;
+        $('#join-accept').onclick = async () => {
+          $('#join-accept').disabled = true;
+          try { const data = await invitation('accept'); localStorage.setItem('fridge-household', data.householdId); sessionStorage.removeItem('fridge-invitation'); location.replace(location.origin); }
+          catch(e) { $('#join-status').textContent = e.message; $('#join-accept').disabled = false; }
+        };
+      } catch(e) { $('#join-status').textContent = e.message; }
+      return null;
     }
     const homes = await getHomes();
     if (!homes.length) {

@@ -5,12 +5,14 @@ let items=[], selected=null, editId=null, photo='', used=false, busy=false;
 const form=$('#food-form'), optional=$('#optional-form');
 function message(id,text='',error=false){$(id).textContent=text;$(id).dataset.error=String(error);}
 function notice(text){message('#notice',text);setTimeout(()=>message('#notice'),4500);}
-function view(id){if(!access)return;for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==id;$('#account-bar').hidden=id!=='inventory-view';window.scrollTo(0,0);}
+let cameraControls=null,cameraGeneration=0;
+function stopCamera(){cameraGeneration++;cameraControls?.stop();cameraControls=null;const video=$('#scanner-video');for(const track of video?.srcObject?.getTracks()||[])track.stop();if(video){video.srcObject=null;video.hidden=true;}$('#camera-start').hidden=false;$('#camera-stop').hidden=true;}
+function view(id){if(!access)return;if(id!=='barcode-view')stopCamera();for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==id;$('#account-bar').hidden=id!=='inventory-view';window.scrollTo(0,0);}
 for(const b of document.querySelectorAll('[data-back]'))b.onclick=()=>view('inventory-view');
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>view(b.dataset.view);
 async function api(url,options={}){
  if(!access)throw Error('Sign in to access your care space.');
- const response=await fetch(url,{...options,headers:{...options.headers,...await access.headers()},cache:'no-store',signal:AbortSignal.timeout(15000)});
+ const response=await fetch(url,{...options,headers:{...options.headers,...await access.headers()},cache:'no-store',signal:AbortSignal.timeout(url==='/api/read-label'?35000:15000)});
  const data=await response.json();
  if(!response.ok){if(response.status===401||response.status===403){notice(response.status===401?'Sign in again to continue.':'Your access to this care space is unavailable.');}throw Error(data.error||'Request could not be completed.');}
  return data;
@@ -32,7 +34,7 @@ function setPhoto(){const img=$('#photo-preview');img.hidden=!photo;$('#photo-pl
 function edit(item){editId=item._id;photo=item.photo||'';for(const f of form.elements)if(f.name)f.value=item[f.name]??'';for(const f of optional.elements)if(f.name)f.value=item[f.name]??'';setPhoto();view('form-view');}
 $('#add-food').onclick=start;
 $('#manual-method').onclick=()=>view('form-view');
-$('#photo-method').onclick=()=>view('photo-view');
+$('#photo-method').onclick=async()=>{view('photo-view');$('#read-label').disabled=true;try{const status=await api('/api/read-label');$('#read-label').disabled=!status.available;if(!status.available)message('#photo-status','AI is not configured for this site yet. You can upload and save a photo or enter details manually.');}catch(e){message('#photo-status',e.message,true);}};
 $('#barcode-method').onclick=()=>view('barcode-view');
 $('#lookup-manual').onclick=()=>view('form-view');
 $('#replace-photo').onclick=()=>$('#photo-input').click();
@@ -42,7 +44,7 @@ $('#photo-input').onchange=async event=>{const file=event.target.files[0];if(!fi
 $('#status-filter').onchange=()=>{used=$('#status-filter').value==='used';render();};
 $('#filter-open').onclick=()=>view('filter-view');
 $('#apply-filters').onclick=()=>{render();view('inventory-view');};
-$('#clear-filters').onclick=()=>{for(const id of ['food-search','location-filter','type-filter','recipient-filter'])$('#'+id).value='';render();view('inventory-view');};
+for(const button of document.querySelectorAll('[data-clear-filters]'))button.onclick=()=>{for(const id of ['food-search','location-filter','type-filter','recipient-filter'])$('#'+id).value='';render();view('inventory-view');};
 $('#refresh-list').onclick=load;
 $('#cancel-edit').onclick=()=>view('add-view');
 form.onsubmit=e=>{e.preventDefault();if(!form.reportValidity())return;const q=Number(form.elements.quantity.value);if(!Number.isInteger(q)||q<0||q>999){message('#form-status','Enter a whole quantity from 0 to 999.',true);return;}view('optional-view');};
@@ -51,11 +53,34 @@ $('#edit-details').onclick=()=>edit(selected);
 $('#quantity-open').onclick=()=>{$('#quantity-food').textContent=selected.name+' · '+selected.unit;$('#quantity-value').value=selected.quantity;message('#quantity-status');$('#quantity-dialog').showModal();};
 $('#quantity-cancel').onclick=()=>$('#quantity-dialog').close();
 async function quantity(q,button){await task(button,async()=>{if(!Number.isInteger(q)||q<0||q>999)throw Error('Enter a whole quantity from 0 to 999.');const saved=await api('/api/fridge-item?id='+selected._id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selected,quantity:q})});$('#quantity-dialog').close();await load();detail(saved);notice(q===0?'Marked Used up. Record kept.':'Quantity saved');},'#quantity-status');}
-$('#quantity-save').onclick=()=>quantity(Number($('#quantity-value').value),$('#quantity-save'));
+$('#quantity-save').onclick=()=>quantity($('#quantity-value').value.trim()===''?NaN:Number($('#quantity-value').value),$('#quantity-save'));
 $('#quantity-used').onclick=()=>quantity(0,$('#quantity-used'));
 $('#remove-food').onclick=()=>{$('#delete-dialog').showModal();message('#delete-status');};
 $('#cancel-delete').onclick=()=>$('#delete-dialog').close();
 $('#confirm-delete').onclick=()=>task($('#confirm-delete'),async()=>{await api('/api/fridge-item?id='+selected._id,{method:'DELETE'});$('#delete-dialog').close();await load();view('inventory-view');notice('Record deleted');},'#delete-status');
-$('#members-open').onclick=async()=>{view('members-view');message('#members-status','Loading members…');try{const data=await api('/api/members');const list=$('#member-list');list.replaceChildren();for(const member of data.members){const row=document.createElement('div');row.className='member-row';row.textContent=(member.you?'You':member.name)+' · '+(member.role==='admin'?'Administrator':'Caregiver');list.append(row);}message('#members-status');}catch(e){message('#members-status',e.message,true);}};
+let memberToRemove=null;
+async function loadMembers(){
+ message('#members-status','Loading members…');$('#member-list').replaceChildren();$('#pending-invites').replaceChildren();$('#invite-open').hidden=access?.role!=='admin';
+ try{const data=await api('/api/members');for(const member of data.members){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=member.name+(member.you?' (you)':'')+' · '+(member.role==='admin'?'Administrator':'Caregiver');row.append(text);if(member.removable){const button=document.createElement('button');button.textContent='Remove '+member.name;button.onclick=()=>{memberToRemove=member.id;$('#member-target').textContent=member.name;message('#member-remove-status');$('#member-dialog').showModal();};row.append(button);}$('#member-list').append(row);}
+ for(const invite of data.invitations||[]){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=invite.label+' · Invitation pending';const cancel=document.createElement('button');cancel.textContent='Cancel invitation';cancel.onclick=()=>task(cancel,async()=>{await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'cancel',invitationId:invite.id})});await loadMembers();},'#members-status');row.append(text,cancel);$('#pending-invites').append(row);}message('#members-status');}catch(e){message('#members-status',e.message,true);}
+}
+$('#members-open').onclick=()=>{view('members-view');return loadMembers();};
+$('#invite-open').onclick=()=>{$('#invite-form').reset();$('#invite-result').hidden=true;$('#invite-form').hidden=false;message('#invite-status');view('invite-view');};
+$('#invite-form').onsubmit=e=>{e.preventDefault();task(e.submitter,async()=>{const data=await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'invite',label:$('#invite-label').value})});$('#invite-link').value=location.origin+'/#invite='+data.token;$('#invite-result').hidden=false;$('#invite-form').hidden=true;message('#invite-status','Invitation created. Expires '+new Date(data.expiresAt).toLocaleString());await loadMembers();},'#invite-status');};
+$('#copy-invite').onclick=async()=>{try{await navigator.clipboard.writeText($('#invite-link').value);message('#invite-status','Link copied. Share it privately with your caregiver.');}catch{message('#invite-status','Select the invitation link and copy it.');}};
+$('#member-remove-cancel').onclick=()=>$('#member-dialog').close();
+$('#member-remove-confirm').onclick=()=>task($('#member-remove-confirm'),async()=>{await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'remove',memberId:memberToRemove})});$('#member-dialog').close();await loadMembers();},'#member-remove-status');
+let suggestions=null;
+$('#read-label').onclick=()=>task($('#read-label'),async()=>{if(!photo)throw Error('Choose a label photo first.');message('#photo-status','Reading visible label text…');const data=await api('/api/read-label',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo,consent:true})});suggestions=data.suggestions;$('#label-text').textContent=suggestions.labelText||'No readable label text. Enter details manually.';view('label-view');message('#photo-status');},'#photo-status');
+$('#label-apply').onclick=()=>{if(!suggestions)return;for(const key of ['name','food_type','unit'])if(suggestions[key])form.elements[key].value=suggestions[key];if(suggestions.expiresOn)optional.elements.expiresOn.value=suggestions.expiresOn;view('form-view');message('#form-status','Check the AI suggestions. Quantity, location and recipient must be entered by you.');};
+$('#camera-start').onclick=async()=>{
+ if(!navigator.mediaDevices?.getUserMedia||!window.ZXingBrowser){message('#camera-status','Camera scanning is unavailable here. Enter a barcode below.',true);return;}
+ stopCamera();const generation=cameraGeneration;$('#camera-start').hidden=true;$('#camera-stop').hidden=false;const video=$('#scanner-video');video.hidden=false;message('#camera-status','Allow camera access, then hold the barcode inside the preview.');
+ try{const reader=new window.ZXingBrowser.BrowserMultiFormatReader();const controls=await reader.decodeFromConstraints({video:{facingMode:{ideal:'environment'}},audio:false},video,(result,error,controls)=>{if(generation!==cameraGeneration){controls?.stop();return;}if(result){const code=result.getText().trim();if(!/^\d{8,14}$/.test(code)){message('#camera-status','Use a food product barcode with 8–14 digits.');return;}$('#barcode-number').value=code;controls.stop();stopCamera();message('#camera-status','Barcode found. Choose Find product to look it up.');}});if(generation!==cameraGeneration)controls.stop();else cameraControls=controls;
+ }catch(e){stopCamera();message('#camera-status',e.name==='NotAllowedError'?'Camera access was denied. Enter the barcode manually.':'Camera unavailable. Enter the barcode manually.',true);}
+};
+$('#camera-stop').onclick=()=>{stopCamera();message('#camera-status','Camera stopped. You can enter the barcode below.');};
+window.addEventListener('pagehide',stopCamera);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
 $('#barcode-form').onsubmit=e=>{e.preventDefault();task(e.submitter,async()=>{message('#barcode-status','Looking up product…');const code=$('#barcode-number').value.trim();if(!/^\d{8,14}$/.test(code))throw Error('Enter an 8–14 digit barcode.');const response=await fetch('https://world.openfoodfacts.org/api/v2/product/'+code+'.json?fields=product_name,product_name_en',{signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error('Product lookup is unavailable. Enter food manually.');const data=await response.json();if(data.status!==1)throw Error('Product not found. Try another barcode or enter food manually.');form.elements.name.value=data.product?.product_name_en||data.product?.product_name||'';view('form-view');message('#form-status','Product name from Open Food Facts. Check all details and enter the household quantity.');message('#barcode-status');},'#barcode-status');};
 if(access){const name=$('#household-select').selectedOptions[0]?.textContent||'Our family';for(const p of document.querySelectorAll('.space-summary'))p.textContent=name+' · '+(access.role==='admin'?'Administrator':'Caregiver');$('#inventory-view .space-summary').textContent='';await load();}

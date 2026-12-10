@@ -63,6 +63,22 @@ test('food card renders names as text and caregiver never gets delete control',a
 });
 test('combined location/type/recipient filters and cancelled draft leave stored records alone',async()=>{
  const f=await setup([{_id:'eeeeeeeeeeeeeeeeeeeeeeee',name:'Soup',quantity:1,unit:'container',location:'Freezer',food_type:'Other',recipient:'Mia'}]);
- try{f.fill('#location-filter','Fridge');await f.click('#apply-filters');assert.equal(f.q('#no-results').hidden,false);await f.click('#clear-filters');assert.equal(f.q('#food-list').children.length,1);await f.click('#add-food');await f.click('#manual-method');f.enter();await f.click('#cancel-edit');assert.equal(f.records.size,1);}
+ try{f.fill('#location-filter','Fridge');await f.click('#apply-filters');assert.equal(f.q('#no-results').hidden,false);await f.click('[data-clear-filters]');assert.equal(f.q('#food-list').children.length,1);await f.click('#add-food');await f.click('#manual-method');f.enter();await f.click('#cancel-edit');assert.equal(f.records.size,1);}
+ finally{f.dom.window.close();}
+});
+
+test('blank quantity is rejected instead of silently marking food Used up',async()=>{
+ const f=await setup([{_id:'eeeeeeeeeeeeeeeeeeeeeeee',name:'Soup',quantity:2,unit:'container',location:'Fridge',food_type:'Other'}]);
+ try{await f.click('.food-card');await f.click('#quantity-open');f.fill('#quantity-value','');await f.click('#quantity-save');assert.equal([...f.records.values()][0].quantity,2);assert.match(f.q('#quantity-status').textContent,/whole quantity/);}
+ finally{f.dom.window.close();}
+});
+test('camera scanning accepts product digits, populates input without network lookup and stops on back',async()=>{
+ const f=await setup();let stops=0;const controls={stop:()=>{stops++;}};
+ try{Object.defineProperty(f.w.navigator,'mediaDevices',{value:{getUserMedia:()=>{}}});f.w.ZXingBrowser={BrowserMultiFormatReader:class{async decodeFromConstraints(constraints,video,callback){assert.equal(constraints.audio,false);callback({getText:()=> '0015000047306'},null,controls);return controls;}}};
+ await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.equal(f.q('#barcode-number').value,'0015000047306');assert.match(f.q('#camera-status').textContent,/Barcode found/);assert.ok(stops>0);assert.equal(f.q('#scanner-video').hidden,true);assert.equal(f.records.size,0);
+ }finally{f.dom.window.close();}
+});
+test('camera denial preserves manual barcode fallback',async()=>{
+ const f=await setup();try{Object.defineProperty(f.w.navigator,'mediaDevices',{value:{getUserMedia:()=>{}}});f.w.ZXingBrowser={BrowserMultiFormatReader:class{async decodeFromConstraints(){const e=Error();e.name='NotAllowedError';throw e;}}};await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.match(f.q('#camera-status').textContent,/denied/);assert.equal(f.q('#barcode-number').disabled,false);assert.equal(f.q('#camera-start').hidden,false);}
  finally{f.dom.window.close();}
 });
