@@ -13,7 +13,7 @@ for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>view(b.dat
 async function api(url,options={}){
  if(!access)throw Error('Sign in to access your care space.');
  const response=await fetch(url,{...options,headers:{...options.headers,...await access.headers()},cache:'no-store',signal:AbortSignal.timeout(url==='/api/read-label'?35000:15000)});
- const data=await response.json();
+ const data=await response.json().catch(()=>({error:response.status===401?'Sign in again to continue.':'The service returned an unexpected response. Please retry.'}));
  if(!response.ok){if(response.status===401||response.status===403){notice(response.status===401?'Sign in again to continue.':'Your access to this care space is unavailable.');}throw Error(data.error||'Request could not be completed.');}
  return data;
 }
@@ -34,7 +34,7 @@ function setPhoto(){const img=$('#photo-preview');img.hidden=!photo;$('#photo-pl
 function edit(item){editId=item._id;photo=item.photo||'';for(const f of form.elements)if(f.name)f.value=item[f.name]??'';for(const f of optional.elements)if(f.name)f.value=item[f.name]??'';setPhoto();view('form-view');}
 $('#add-food').onclick=start;
 $('#manual-method').onclick=()=>view('form-view');
-$('#photo-method').onclick=async()=>{view('photo-view');$('#read-label').disabled=true;try{const status=await api('/api/read-label');$('#read-label').disabled=!status.available;if(!status.available)message('#photo-status','AI is not configured for this site yet. You can upload and save a photo or enter details manually.');}catch(e){message('#photo-status',e.message,true);}};
+$('#photo-method').onclick=async()=>{view('photo-view');message('#photo-status','Checking AI availability…');$('#read-label').disabled=true;try{const status=await api('/api/read-label');$('#read-label').disabled=!status.available;message('#photo-status');if(!status.available)message('#photo-status','AI is not configured for this site yet. You can upload and save a photo or enter details manually.');}catch(e){message('#photo-status',e.message,true);}};
 $('#barcode-method').onclick=()=>view('barcode-view');
 $('#lookup-manual').onclick=()=>view('form-view');
 $('#replace-photo').onclick=()=>$('#photo-input').click();
@@ -61,7 +61,7 @@ $('#confirm-delete').onclick=()=>task($('#confirm-delete'),async()=>{await api('
 let memberToRemove=null;
 async function loadMembers(){
  message('#members-status','Loading members…');$('#member-list').replaceChildren();$('#pending-invites').replaceChildren();$('#invite-open').hidden=access?.role!=='admin';
- try{const data=await api('/api/members');for(const member of data.members){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=member.name+(member.you?' (you)':'')+' · '+(member.role==='admin'?'Administrator':'Caregiver');row.append(text);if(member.removable){const button=document.createElement('button');button.textContent='Remove '+member.name;button.onclick=()=>{memberToRemove=member.id;$('#member-target').textContent=member.name;message('#member-remove-status');$('#member-dialog').showModal();};row.append(button);}$('#member-list').append(row);}
+ try{const data=await api('/api/members');for(const member of data.members){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=member.name+(member.you&&member.name!=='You'?' (you)':'')+' · '+(member.role==='admin'?'Administrator':'Caregiver');row.append(text);if(member.removable){const button=document.createElement('button');button.textContent='Remove '+member.name;button.onclick=()=>{memberToRemove=member.id;$('#member-target').textContent=member.name;message('#member-remove-status');$('#member-dialog').showModal();};row.append(button);}$('#member-list').append(row);}
  for(const invite of data.invitations||[]){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=invite.label+' · Invitation pending';const cancel=document.createElement('button');cancel.textContent='Cancel invitation';cancel.onclick=()=>task(cancel,async()=>{await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'cancel',invitationId:invite.id})});await loadMembers();},'#members-status');row.append(text,cancel);$('#pending-invites').append(row);}message('#members-status');}catch(e){message('#members-status',e.message,true);}
 }
 $('#members-open').onclick=()=>{view('members-view');return loadMembers();};
