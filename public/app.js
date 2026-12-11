@@ -1,203 +1,93 @@
-import { FOOD_TYPES, LOCATIONS, UNITS, TYPE_LABELS, quantityLabel } from './options.js';
-const $ = selector => document.querySelector(selector);
-const form = $('#food-form');
-const fields = [...form.querySelectorAll('input, select')];
-const byName = Object.fromEntries(fields.map(field => [field.name, field]));
-const formStatus = $('#form-status'), listStatus = $('#list-status');
-const list = $('#food-list'), panel = $('#inventory-panel'), dialog = $('#delete-dialog');
-let items = [], loaded = false, selectedType = '', editingId = null, busy = false, pendingDelete = null;
-let returnFocus = null, formBaseline = "", inventoryScroll = 0;
-const formSnapshot = () => JSON.stringify(fields.map(field => field.value));
-
-function status(element, message = '', error = false) {
-  element.textContent = message;
-  element.dataset.error = String(error);
+import { TYPE_LABELS, quantityLabel } from './options.js';
+import { createCameraScanner } from './scanner.js';
+const access = await window.fridgeAuthReady;
+const $ = s => document.querySelector(s);
+let items=[], selected=null, editId=null, photo='', used=false, busy=false;
+const form=$('#food-form'), optional=$('#optional-form');
+function message(id,text='',error=false){$(id).textContent=text;$(id).dataset.error=String(error);}
+function notice(text){message('#notice',text);setTimeout(()=>message('#notice'),4500);}
+const scanner=createCameraScanner({engine:window.ZXingWASM,media:navigator.mediaDevices,document});
+function stopCamera(){scanner.stop();$('#scanner-video').hidden=true;$('#camera-start').hidden=false;$('#camera-stop').hidden=true;}
+function view(id){if(!access)return;if(id!=='barcode-view')stopCamera();for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==id;$('#account-bar').hidden=id!=='inventory-view';window.scrollTo(0,0);}
+for(const b of document.querySelectorAll('[data-back]'))b.onclick=()=>view('inventory-view');
+for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>view(b.dataset.view);
+async function api(url,options={}){
+ if(!access)throw Error('Sign in to access your care space.');
+ const response=await fetch(url,{...options,headers:{...options.headers,...await access.headers()},cache:'no-store',signal:AbortSignal.timeout(url==='/api/read-label'?35000:15000)});
+ const data=await response.json().catch(()=>({error:response.status===401?'Sign in again to continue.':'The service returned an unexpected response. Please retry.'}));
+ if(!response.ok){if(response.status===401||response.status===403){notice(response.status===401?'Sign in again to continue.':'Your access to this care space is unavailable.');}throw Error(data.error||'Request could not be completed.');}
+ return data;
 }
-function setBusy(value) {
-  busy = value;
-  form.setAttribute('aria-busy', String(value));
-  $('#save-food').textContent = value ? 'Please wait…' : editingId !== null ? 'Save changes' : 'Save food';
-  $('#refresh-list').textContent = value ? 'Please wait…' : 'Refresh';
-  panel.setAttribute('aria-busy', String(value));
-  for (const control of document.querySelectorAll('button, input, select')) control.disabled = value;
+async function task(button,fn,status){if(busy)return;busy=true;button.disabled=true;try{await fn();}catch(e){message(status,e.name==='TimeoutError'?'Connection timed out. Please retry.':e.message,true);}finally{busy=false;button.disabled=false;}}
+const fmt=d=>d?new Date(d+'T12:00:00').toLocaleDateString('en-CA',{day:'numeric',month:'short'}):'';
+function imageOrPlaceholder(data,large=false){if(data){const img=document.createElement('img');img.src=data;img.alt='Food photo';img.className=large?'':'card-photo';return img;}const span=document.createElement('span');span.textContent=large?'Food photo':'Photo';span.className=large?'':'card-photo';return span;}
+function render(){
+ const query=$('#food-search').value.trim().toLowerCase(),location=$('#location-filter').value,type=$('#type-filter').value,recipient=$('#recipient-filter').value.trim().toLowerCase();
+ const matches=items.filter(i=>(used?i.quantity===0:i.quantity>0)&&(!query||i.name.toLowerCase().includes(query))&&(!location||i.location===location)&&(!type||i.food_type===type)&&(!recipient||(i.recipient||'').toLowerCase().includes(recipient)));
+ const list=$('#food-list');list.replaceChildren();
+ for(const item of matches){const card=document.createElement('button');card.className='food-card';card.setAttribute('aria-label','Open '+item.name);card.append(imageOrPlaceholder(item.photo));const copy=document.createElement('div');copy.className='card-copy';const title=document.createElement('h2');title.textContent=item.name;const qty=document.createElement('p');qty.textContent=item.quantity===0?'0 · Used up':quantityLabel(item.quantity,item.unit);const meta=document.createElement('small');meta.textContent=item.location+(item.recipient?' · For '+item.recipient:'');copy.append(title,qty,meta);const date=document.createElement('span');date.className='card-date';date.textContent=item.preparedOn?'Prepared '+fmt(item.preparedOn):'Preparation date not entered';card.append(copy,date);card.onclick=()=>detail(item);list.append(card);}
+ $('#empty-state').hidden=items.length!==0;$('#no-results').hidden=items.length===0||matches.length>0;list.hidden=matches.length===0;
 }
-async function api(url, options = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(url, { ...options, signal: controller.signal, cache: 'no-store' });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(data?.error || 'The request could not be completed. Please try again.');
-    if (data === null) throw new Error('Unexpected server response. Please try again.');
-    return data;
-  } catch (error) {
-    if (error.name === 'AbortError') throw new Error('The request took too long. Check your connection and try again.');
-    if (error instanceof TypeError) throw new Error('Unable to reach the server. Check your connection and try again.');
-    throw error;
-  } finally { clearTimeout(timer); }
+async function load(){message('#list-status','Loading food…');try{items=await api('/api/fridge-items');render();message('#list-status');}catch(e){$('#food-list').replaceChildren();$('#empty-state').hidden=true;$('#no-results').hidden=true;message('#list-status',e.message+' Use Refresh to try again.',true);}}
+function detail(item){selected=item;$('#detail-name').textContent=item.name;$('#detail-recipient').textContent=[item.recipient?'For '+item.recipient:'',item.preparedOn?'Prepared '+fmt(item.preparedOn):''].filter(Boolean).join(' · ');$('#detail-photo').replaceChildren(imageOrPlaceholder(item.photo,true));$('#detail-meta').textContent=quantityLabel(item.quantity,item.unit)+' · '+item.location;$('#detail-note').textContent='Type: '+(TYPE_LABELS[item.food_type]||item.food_type)+(item.note?'\nNote: '+item.note:'');$('#detail-updated').textContent=item.updatedAt?'Updated '+new Date(item.updatedAt).toLocaleString():'';$('#remove-food').hidden=access.role!=='admin';view('detail-view');}
+function start(){editId=null;photo='';form.reset();optional.reset();message('#form-status');message('#save-status');setPhoto();view('add-view');}
+function setPhoto(){const img=$('#photo-preview');img.hidden=!photo;$('#photo-placeholder').hidden=!!photo;if(photo)img.src=photo;else img.removeAttribute('src');}
+function edit(item){editId=item._id;photo=item.photo||'';for(const f of form.elements)if(f.name)f.value=item[f.name]??'';for(const f of optional.elements)if(f.name)f.value=item[f.name]??'';setPhoto();view('form-view');}
+$('#add-food').onclick=start;
+$('#manual-method').onclick=()=>view('form-view');
+$('#photo-method').onclick=async()=>{view('photo-view');message('#photo-status','Checking AI availability…');$('#read-label').disabled=true;try{const status=await api('/api/read-label');$('#read-label').disabled=!status.available;message('#photo-status');if(!status.available)message('#photo-status','AI is not configured for this site yet. You can upload and save a photo or enter details manually.');}catch(e){message('#photo-status',e.message,true);}};
+$('#barcode-method').onclick=()=>view('barcode-view');
+$('#lookup-manual').onclick=()=>view('form-view');
+$('#replace-photo').onclick=()=>$('#photo-input').click();
+$('#remove-photo').onclick=()=>{photo='';setPhoto();message('#photo-status','Photo removed from this draft.');};
+$('#photo-continue').onclick=()=>view('form-view');
+$('#photo-input').onchange=async event=>{const file=event.target.files[0];if(!file)return;message('#photo-status');try{if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10000000)throw Error('Choose a JPG, PNG or WebP photo under 10 MB.');const bitmap=await createImageBitmap(file);const scale=Math.min(1,800/Math.max(bitmap.width,bitmap.height));const canvas=document.createElement('canvas');canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);photo=canvas.toDataURL('image/jpeg',.65);bitmap.close();if(photo.length>400000){photo='';throw Error('Choose a smaller photo.');}setPhoto();message('#photo-status','Photo ready. Review details before saving.');}catch(e){message('#photo-status',e.message,true);}event.target.value='';};
+$('#status-filter').onchange=()=>{used=$('#status-filter').value==='used';render();};
+$('#filter-open').onclick=()=>view('filter-view');
+$('#apply-filters').onclick=()=>{render();view('inventory-view');};
+for(const button of document.querySelectorAll('[data-clear-filters]'))button.onclick=()=>{for(const id of ['food-search','location-filter','type-filter','recipient-filter'])$('#'+id).value='';render();view('inventory-view');};
+$('#refresh-list').onclick=load;
+$('#cancel-edit').onclick=()=>view('add-view');
+form.onsubmit=e=>{e.preventDefault();if(!form.reportValidity())return;const q=Number(form.elements.quantity.value);if(!Number.isInteger(q)||q<0||q>999){message('#form-status','Enter a whole quantity from 0 to 999.',true);return;}view('optional-view');};
+optional.onsubmit=e=>{e.preventDefault();task($('#save-food'),async()=>{const fields={...Object.fromEntries(new FormData(form)),...Object.fromEntries(new FormData(optional)),photo};fields.quantity=Number(fields.quantity);const saved=await api('/api/fridge-item'+(editId?'?id='+editId:''),{method:editId?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(fields)});await load();detail(saved);notice('Food saved');},'#save-status');};
+$('#edit-details').onclick=()=>edit(selected);
+$('#quantity-open').onclick=()=>{$('#quantity-food').textContent=selected.name+' · '+selected.unit;$('#quantity-value').value=selected.quantity;message('#quantity-status');$('#quantity-dialog').showModal();};
+$('#quantity-cancel').onclick=()=>$('#quantity-dialog').close();
+async function quantity(q,button){await task(button,async()=>{if(!Number.isInteger(q)||q<0||q>999)throw Error('Enter a whole quantity from 0 to 999.');const saved=await api('/api/fridge-item?id='+selected._id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selected,quantity:q})});$('#quantity-dialog').close();await load();detail(saved);notice(q===0?'Marked Used up. Record kept.':'Quantity saved');},'#quantity-status');}
+$('#quantity-save').onclick=()=>quantity($('#quantity-value').value.trim()===''?NaN:Number($('#quantity-value').value),$('#quantity-save'));
+$('#quantity-used').onclick=()=>quantity(0,$('#quantity-used'));
+$('#remove-food').onclick=()=>{$('#delete-dialog').showModal();message('#delete-status');};
+$('#cancel-delete').onclick=()=>$('#delete-dialog').close();
+$('#confirm-delete').onclick=()=>task($('#confirm-delete'),async()=>{await api('/api/fridge-item?id='+selected._id,{method:'DELETE'});$('#delete-dialog').close();await load();view('inventory-view');notice('Record deleted');},'#delete-status');
+let memberToRemove=null;
+async function loadMembers(){
+ message('#members-status','Loading members…');$('#member-list').replaceChildren();$('#pending-invites').replaceChildren();$('#invite-open').hidden=access?.role!=='admin';
+ try{const data=await api('/api/members');for(const member of data.members){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=member.name+(member.you&&member.name!=='You'?' (you)':'')+' · '+(member.role==='admin'?'Administrator':'Caregiver');row.append(text);if(member.removable){const button=document.createElement('button');button.textContent='Remove '+member.name;button.onclick=()=>{memberToRemove=member.id;$('#member-target').textContent=member.name;message('#member-remove-status');$('#member-dialog').showModal();};row.append(button);}$('#member-list').append(row);}
+ for(const invite of data.invitations||[]){const row=document.createElement('div');row.className='member-row';const text=document.createElement('p');text.textContent=invite.label+' · Invitation pending';const cancel=document.createElement('button');cancel.textContent='Cancel invitation';cancel.onclick=()=>task(cancel,async()=>{await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'cancel',invitationId:invite.id})});await loadMembers();},'#members-status');row.append(text,cancel);$('#pending-invites').append(row);}message('#members-status');}catch(e){message('#members-status',e.message,true);}
 }
-function showView(view) {
-  $('#inventory-view').hidden = view !== 'inventory';
-  $('#form-view').hidden = view !== 'form';
-  document.body.dataset.view = view;
-  (view === 'form' ? $('#form-heading') : $('#inventory-heading')).focus();
-  window.scrollTo(0, 0);
-}
-function validate(field) {
-  field.setCustomValidity('');
-  if (field.name === 'name' && !field.value.trim()) field.setCustomValidity('Enter a food name.');
-  if (field.name === 'quantity' && (!field.value || !Number.isInteger(Number(field.value)) || Number(field.value) < 1 || Number(field.value) > 999)) field.setCustomValidity('Enter a whole number from 1 to 999.');
-  if (field.tagName === 'SELECT' && !field.value) field.setCustomValidity(`Choose a ${field.name === 'food_type' ? 'food type' : field.name === 'location' ? 'storage location' : 'unit'}.`);
-  const valid = field.checkValidity();
-  document.getElementById(`${field.id}-error`).textContent = valid ? '' : field.validationMessage;
-  field.toggleAttribute('aria-invalid', !valid);
-  if (!valid) field.setAttribute('aria-invalid', 'true');
-  return valid;
-}
-function clearForm() {
-  editingId = null;
-  form.reset();
-  $('#form-heading').textContent = 'Add food';
-  $('#form-copy').textContent = 'Record one food at a time.';
-  $('#save-food').textContent = 'Save food';
-  $('#editing-context').hidden = true;
-  status(formStatus);
-  for (const field of fields) {
-    field.setCustomValidity(''); field.removeAttribute('aria-invalid');
-    document.getElementById(`${field.id}-error`).textContent = '';
-  }
-}
-function addFood(trigger) {
-  if (busy) return;
-  returnFocus = trigger; inventoryScroll = window.scrollY;
-  clearForm(); formBaseline = formSnapshot(); showView('form');
-}
-function editFood(item, trigger) {
-  if (busy) return;
-  returnFocus = trigger; inventoryScroll = window.scrollY;
-  clearForm(); editingId = item._id;
-  byName.name.value = item.name;
-  byName.quantity.value = item.quantity;
-  byName.food_type.value = FOOD_TYPES.includes(item.food_type) ? item.food_type : '';
-  byName.unit.value = UNITS.includes(item.unit) ? item.unit : '';
-  byName.location.value = LOCATIONS.includes(item.location) ? item.location : '';
-  $('#form-heading').textContent = 'Edit food';
-  $('#form-copy').textContent = 'Update this saved item.';
-  $('#save-food').textContent = 'Save changes';
-  $('#editing-context').textContent = `Editing ${item.name}`;
-  $('#editing-context').hidden = false;
-  if (!item.food_type || !item.unit || !item.location) status(formStatus, 'This earlier record has missing details. Choose its type, unit and location before saving.');
-  formBaseline = formSnapshot();
-  showView('form');
-}
-function cancelForm() {
-  if (busy) return false;
-  if (!$('#form-view').hidden && formSnapshot() !== formBaseline && !window.confirm('Discard your unsaved changes?')) return false;
-  const focus = returnFocus;
-  clearForm(); showView('inventory');
-  if (focus?.isConnected) focus.focus({ preventScroll: true });
-  window.scrollTo(0, inventoryScroll);
-  return true;
-}
-function clearFilters() {
-  selectedType = ''; $('#location-filter').value = '';
-  updateFilterButtons(); render();
-}
-function updateFilterButtons() {
-  for (const button of $('#type-filters').children) button.setAttribute('aria-pressed', String(button.dataset.type === selectedType));
-}
-function render() {
-  const location = $('#location-filter').value;
-  const filtered = items.filter(item => (!selectedType || item.food_type === selectedType) && (!location || item.location === location));
-  const fragment = document.createDocumentFragment();
-  for (const item of filtered) {
-    const node = $('#food-template').content.cloneNode(true);
-    node.querySelector('.food-name').textContent = item.name;
-    node.querySelector('.food-meta').textContent = `${TYPE_LABELS[item.food_type] || 'Type not recorded'} · ${LOCATIONS.includes(item.location) ? item.location : 'Location not recorded'}`;
-    node.querySelector('.food-quantity').textContent = quantityLabel(item.quantity, item.unit);
-    const type = FOOD_TYPES.includes(item.food_type) ? item.food_type : 'Other';
-    node.querySelector('use').setAttribute('href', `/assets/food-icons.svg#${type}`);
-    const edit = node.querySelector('.edit-item'), remove = node.querySelector('.remove-item');
-    edit.setAttribute('aria-label', `Edit ${item.name}`); remove.setAttribute('aria-label', `Remove ${item.name}`);
-    edit.disabled = remove.disabled = busy;
-    edit.addEventListener('click', () => editFood(item, edit));
-    remove.addEventListener('click', () => {
-      if (busy) return;
-      pendingDelete = { item, trigger: remove };
-      $('#delete-description').textContent = `Remove “${item.name}” from the shared inventory? This cannot be undone.`;
-      dialog.showModal(); $('#cancel-delete').focus();
-    });
-    fragment.append(node);
-  }
-  list.replaceChildren(fragment);
-  $('#food-count').textContent = !loaded ? 'Unavailable' : selectedType || location ? `${filtered.length} of ${items.length}` : `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
-  $('#empty-state').hidden = !loaded || items.length !== 0;
-  $('#no-results').hidden = !loaded || items.length === 0 || filtered.length !== 0;
-}
-async function loadItems() {
-  status(listStatus, 'Loading your food…');
-  try {
-    const data = await api('/api/fridge-items');
-    if (!Array.isArray(data) || data.some(item => !item || typeof item._id !== 'string' || typeof item.name !== 'string' || !Number.isInteger(item.quantity))) throw new Error('Unexpected inventory response. Please try again.');
-    items = data; loaded = true; render(); status(listStatus); return true;
-  } catch (error) {
-    items = []; loaded = false; render();
-    status(listStatus, `${error.message} Use Refresh to reload the list.`, true); return false;
-  }
-}
-for (const type of ['', ...FOOD_TYPES]) {
-  const button = document.createElement('button');
-  button.type = 'button'; button.className = 'chip'; button.dataset.type = type;
-  button.textContent = type ? TYPE_LABELS[type] : 'All';
-  button.setAttribute('aria-pressed', String(type === ''));
-  button.addEventListener('click', () => { selectedType = type; updateFilterButtons(); render(); });
-  $('#type-filters').append(button);
-}
-$('#location-filter').addEventListener('change', render);
-$('#clear-filters').addEventListener('click', clearFilters);
-for (const field of fields) {
-  field.addEventListener('input', () => validate(field));
-  field.addEventListener('change', () => validate(field));
-  field.addEventListener('blur', () => validate(field));
-}
-$('#add-food').addEventListener('click', event => addFood(event.currentTarget));
-$('#empty-add').addEventListener('click', event => addFood(event.currentTarget));
-$('#back-to-inventory').addEventListener('click', cancelForm);
-$('#cancel-edit').addEventListener('click', cancelForm);
-$('#home').addEventListener('click', () => { if (!busy && cancelForm()) clearFilters(); });
-$('#refresh-list').addEventListener('click', async () => {
-  if (busy) return; setBusy(true); await loadItems(); setBusy(false);
-});
-form.addEventListener('submit', async event => {
-  event.preventDefault(); if (busy) return;
-  const valid = fields.map(validate);
-  if (valid.includes(false)) { fields[valid.indexOf(false)].focus(); return; }
-  const body = { name: byName.name.value.trim(), quantity: Number(byName.quantity.value), food_type: byName.food_type.value, unit: byName.unit.value, location: byName.location.value };
-  const updating = editingId !== null;
-  const url = updating ? `/api/fridge-item?id=${encodeURIComponent(editingId)}` : '/api/fridge-item';
-  setBusy(true); status(formStatus, 'Saving food…');
-  try {
-    await api(url, { method: updating ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    clearForm(); clearFilters();
-    const refreshed = await loadItems();
-    showView('inventory');
-    status(listStatus, refreshed ? (updating ? 'Food updated.' : 'Food saved to the inventory.') : 'Food saved, but the list could not be reloaded. Use Refresh; do not add it again.', !refreshed);
-  } catch (error) {
-    status(formStatus, `${error.message} Your input has been kept. If a save may have reached the server, return to the inventory and refresh before retrying to avoid a duplicate.`, true);
-  } finally { setBusy(false); }
-});
-$('#cancel-delete').addEventListener('click', () => dialog.close());
-dialog.addEventListener('close', () => { const trigger = pendingDelete?.trigger; pendingDelete = null; if (trigger?.isConnected && !busy) trigger.focus(); });
-$('#confirm-delete').addEventListener('click', async () => {
-  const target = pendingDelete; if (!target || busy) return;
-  setBusy(true); dialog.close(); status(listStatus, 'Removing food…');
-  try {
-    await api(`/api/fridge-item?id=${encodeURIComponent(target.item._id)}`, { method: 'DELETE' });
-    const refreshed = await loadItems();
-    status(listStatus, refreshed ? 'Food removed.' : 'Food removed, but the list could not be reloaded. Use Refresh.', !refreshed);
-  } catch (error) { status(listStatus, error.message, true); }
-  finally { setBusy(false); $('#inventory-heading').focus(); }
-});
-setBusy(true);
-await loadItems();
-setBusy(false);
+$('#members-open').onclick=()=>{view('members-view');return loadMembers();};
+$('#invite-open').onclick=()=>{$('#invite-form').reset();$('#invite-result').hidden=true;$('#invite-form').hidden=false;message('#invite-status');view('invite-view');};
+$('#invite-form').onsubmit=e=>{e.preventDefault();task(e.submitter,async()=>{const data=await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'invite',label:$('#invite-label').value})});$('#invite-link').value=location.origin+'/#invite='+data.token;$('#invite-result').hidden=false;$('#invite-form').hidden=true;message('#invite-status','Invitation created. Expires '+new Date(data.expiresAt).toLocaleString());await loadMembers();},'#invite-status');};
+$('#copy-invite').onclick=async()=>{try{await navigator.clipboard.writeText($('#invite-link').value);message('#invite-status','Link copied. Share it privately with your caregiver.');}catch{message('#invite-status','Select the invitation link and copy it.');}};
+$('#member-remove-cancel').onclick=()=>$('#member-dialog').close();
+$('#member-remove-confirm').onclick=()=>task($('#member-remove-confirm'),async()=>{await api('/api/members',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'remove',memberId:memberToRemove})});$('#member-dialog').close();await loadMembers();},'#member-remove-status');
+let suggestions=null;
+$('#read-label').onclick=()=>task($('#read-label'),async()=>{if(!photo)throw Error('Choose a label photo first.');message('#photo-status','Reading visible label text…');const data=await api('/api/read-label',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo,consent:true})});suggestions=data.suggestions;$('#label-text').textContent=suggestions.labelText||'No readable label text. Enter details manually.';view('label-view');message('#photo-status');},'#photo-status');
+$('#label-apply').onclick=()=>{if(!suggestions)return;for(const key of ['name','food_type','unit'])if(suggestions[key])form.elements[key].value=suggestions[key];if(suggestions.expiresOn)optional.elements.expiresOn.value=suggestions.expiresOn;view('form-view');message('#form-status','Check the AI suggestions. Quantity, location and recipient must be entered by you.');};
+function barcodeFound(code){stopCamera();$('#barcode-number').value=code;message('#camera-status','Barcode found. Choose Find product to look it up.');}
+$('#camera-start').onclick=async()=>{
+ stopCamera();$('#camera-start').hidden=true;$('#camera-stop').hidden=false;const video=$('#scanner-video');video.hidden=false;
+ try{await scanner.start(video,{onStatus:text=>message('#camera-status',text),onResult:barcodeFound,onError:text=>{stopCamera();message('#camera-status',text,true);}});}
+ catch(e){stopCamera();message('#camera-status',e.name==='NotAllowedError'?'Camera access was denied. Use a barcode photo or enter the digits.':e.message||'Camera unavailable. Use a barcode photo or enter the digits.',true);}
+};
+$('#camera-stop').onclick=()=>{stopCamera();message('#camera-status','Camera stopped. You can use a photo or enter the barcode below.');};
+$('#barcode-photo-open').onclick=()=>{stopCamera();$('#barcode-photo').click();};
+$('#barcode-photo').onchange=async event=>{
+ const file=event.target.files[0];if(!file)return;stopCamera();const button=$('#barcode-photo-open');button.disabled=true;message('#camera-status','Reading barcode photo on this device…');
+ try{if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10000000)throw Error('Choose a JPG, PNG or WebP photo under 10 MB.');const bitmap=await createImageBitmap(file);let frame;try{const scale=Math.min(1,2400/Math.max(bitmap.width,bitmap.height));const canvas=document.createElement('canvas');canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);frame=ctx.getImageData(0,0,canvas.width,canvas.height);}finally{bitmap.close();}const code=await scanner.readPhoto(frame);if(!code)throw Error('No readable product barcode in this photo. Show the whole barcode sharply, reduce glare, or enter the digits.');barcodeFound(code);}
+ catch(e){message('#camera-status',e.message||'Barcode photo could not be read. Enter the digits below.',true);}finally{button.disabled=false;event.target.value='';}
+};
+window.addEventListener('pagehide',stopCamera);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
+$('#barcode-form').onsubmit=e=>{e.preventDefault();task(e.submitter,async()=>{message('#barcode-status','Looking up product…');const code=$('#barcode-number').value.trim();if(!/^\d{8,14}$/.test(code))throw Error('Enter an 8–14 digit barcode.');const response=await fetch('https://world.openfoodfacts.org/api/v2/product/'+code+'.json?fields=product_name,product_name_en',{signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error('Product lookup is unavailable. Enter food manually.');const data=await response.json();if(data.status!==1)throw Error('Product not found. Try another barcode or enter food manually.');form.elements.name.value=data.product?.product_name_en||data.product?.product_name||'';view('form-view');message('#form-status','Product name from Open Food Facts. Check all details and enter the household quantity.');message('#barcode-status');},'#barcode-status');};
+if(access){const name=$('#household-select').selectedOptions[0]?.textContent||'Our family';for(const p of document.querySelectorAll('.space-summary'))p.textContent=name+' · '+(access.role==='admin'?'Administrator':'Caregiver');$('#inventory-view .space-summary').textContent='';await load();}

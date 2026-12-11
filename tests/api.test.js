@@ -38,7 +38,7 @@ test('invalid or missing fields are rejected before connecting', async () => {
   const invalid = [
     ...['name', 'quantity', 'food_type', 'unit', 'location'].map(key => { const body = { ...food }; delete body[key]; return body; }),
     ...['', ' ', 'x'.repeat(121), true, ['Food']].map(name => ({ ...food, name })),
-    ...[0, -1, 1.5, 1000, '', ' ', true, null].map(quantity => ({ ...food, quantity })),
+    ...[-1, 1.5, 1000, '', ' ', true, null].map(quantity => ({ ...food, quantity })),
     { ...food, food_type: 'Baby-safe' }, { ...food, unit: 'kg' }, { ...food, location: 'Recommended' }, [], null, '{bad'
   ];
   for (const body of invalid) assert.equal((await f.item(request('POST', body))).status, 400, JSON.stringify(body));
@@ -73,3 +73,10 @@ test('quantity labels preserve unknown units rather than inventing them', () => 
   assert.equal(quantityLabel(1, 'jar'), '1 jar'); assert.equal(quantityLabel(3, 'pouch'), '3 pouches');
   assert.equal(quantityLabel(1, undefined), '1 · unit not recorded');
 });
+
+ test('zero quantity retains the record and optional photo fields round trip',async()=>{
+ const f=fixture(); const photo='data:image/jpeg;base64,YWJj';
+ const r=await f.item(request('POST',{...food,quantity:0,photo,recipient:'Mia',note:'Upper shelf',preparedOn:'2026-12-10'}));
+ assert.equal(r.status,201);const saved=await r.json();assert.equal(saved.quantity,0);assert.equal(saved.photo,photo);assert.equal(f.records.size,1);
+ assert.equal((await f.item(request('POST',{...food,photo:'javascript:alert(1)'}))).status,400);
+ });

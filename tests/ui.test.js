@@ -4,10 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { createHandlers } from '../server/handlers.js';
 import * as options from '../public/options.js';
+import {createCameraScanner} from '../public/scanner.js';
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/, '');
+const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/gm, '');
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
-async function setup(seed = []) {
+async function setup(seed = [], access = {role:'admin',headers:async()=>({})}) {
   const records = new Map(seed.map(item => [item._id,item])); let seq=0;
   const state = { failRead:false, failWrite:false };
   const model = {
@@ -18,7 +19,7 @@ async function setup(seed = []) {
   };
   const handlers=createHandlers({connect:async()=>{},model});
   const dom = new JSDOM(html,{url:'http://localhost',runScripts:'outside-only',pretendToBeVisual:true});
-  const {window:w}=dom;w.scrollTo=()=>{};w.confirm=()=>true;
+  const {window:w}=dom;w.fridgeAuthReady=Promise.resolve(access);w.scrollTo=()=>{};w.confirm=()=>true;
   w.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','');};
   w.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new w.Event('close'));};
   w.fetch=async(url,opts={})=>{
@@ -27,74 +28,55 @@ async function setup(seed = []) {
     const request=new Request(new URL(url,'http://localhost'),{method,headers:opts.headers,...(opts.body?{body:opts.body}:{})});
     return method==='GET'?handlers.list(request):handlers.item(request);
   };
-  await new w.Function('FOOD_TYPES','LOCATIONS','UNITS','TYPE_LABELS','quantityLabel',`return (async()=>{${app}\n})();`)(options.FOOD_TYPES,options.LOCATIONS,options.UNITS,options.TYPE_LABELS,options.quantityLabel);
+  w.AbortSignal=AbortSignal;w.ZXingWASM={prepareZXingModule:async()=>{},readBarcodes:async()=>[]};let scannerOverrides={};const scannerFactory=config=>createCameraScanner({...config,engine:{prepareZXingModule:async()=>{},readBarcodes:(...args)=>scannerOverrides.read?.(...args)||[]},media:{getUserMedia:(...args)=>scannerOverrides.media(...args)}});
+  w.HTMLMediaElement.prototype.play=async function(){};Object.defineProperty(w.HTMLVideoElement.prototype,'videoWidth',{get:()=>1280});Object.defineProperty(w.HTMLVideoElement.prototype,'videoHeight',{get:()=>720});w.HTMLCanvasElement.prototype.getContext=()=>({drawImage(){},getImageData(){return {data:new Uint8ClampedArray(4),width:1,height:1};}});
+  await new w.Function('createCameraScanner','FOOD_TYPES','LOCATIONS','UNITS','TYPE_LABELS','quantityLabel',`return (async()=>{${app}\n})();`)(scannerFactory,options.FOOD_TYPES,options.LOCATIONS,options.UNITS,options.TYPE_LABELS,options.quantityLabel);
   const q=s=>w.document.querySelector(s);
   const fill=(selector,value)=>{q(selector).value=value;q(selector).dispatchEvent(new w.Event('input',{bubbles:true}));};
   const click=async selector=>{q(selector).click();await flush();};
-  const submit=async()=>{q('#food-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await flush();};
+  const submit=async()=>{q('#food-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await flush(); if(!q('#optional-view').hidden){q('#optional-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await flush();}};
   const enter=(values={})=>{for(const [selector,value] of Object.entries({'#food-name':'Apple purée','#food-type':'Puree','#food-quantity':'3','#food-unit':'pouch','#food-location':'Cupboard',...values}))fill(selector,value);};
-  return {dom,w,q,records,state,fill,click,submit,enter};
+  return {dom,w,q,records,state,fill,click,submit,enter,scannerOverrides};
 }
-test('DOM lifecycle: add, combined filters, edit every field, cancel and confirmed delete', async()=>{
-  const f=await setup();const {q,records,click,submit,enter,fill,dom}=f;
-  try {
-    assert.equal(q('#empty-state').hidden,false);
-    await click('#add-food');await submit();assert.equal(records.size,0);assert.equal(q('#food-name').getAttribute('aria-invalid'),'true');
-    enter();await submit();assert.equal(records.size,1);assert.equal(q('#form-view').hidden,true);assert.match(q('.food-quantity').textContent,/3 pouches/);
-    const id=[...records.keys()][0];
-    await click('[data-type="Snack"]');assert.equal(q('#no-results').hidden,false);assert.equal(q('#empty-state').hidden,true);
-    await click('#clear-filters');assert.equal(q('#food-list').children.length,1);
-    fill('#location-filter','Freezer');q('#location-filter').dispatchEvent(new f.w.Event('change'));assert.equal(q('#no-results').hidden,false);
-    await click('#clear-filters');await click('.edit-item');fill('#food-quantity','5');fill('#food-unit','jar');fill('#food-location','Freezer');await submit();
-    assert.equal(records.get(id).quantity,5);assert.equal(records.get(id).unit,'jar');assert.equal(records.get(id).location,'Freezer');assert.equal(records.get(id).createdAt,'2026-11-25T10:00:00Z');
-    assert.match(q('.food-quantity').textContent,/5 jars/);
-    await click('.edit-item');fill('#food-quantity','9');await click('#cancel-edit');assert.equal(records.get(id).quantity,5);
-    await click('.remove-item');assert.equal(q('#delete-dialog').open,true);await click('#cancel-delete');assert.equal(records.size,1);
-    await click('.remove-item');await click('#confirm-delete');assert.equal(records.size,0);assert.equal(q('#empty-state').hidden,false);
-  } finally {dom.window.close();}
+
+test('approved UI: review and optional details save, edit, Used up retains ID, filters, delete',async()=>{
+ const f=await setup();try{
+ await f.click('#add-food');await f.click('#manual-method');f.enter();await f.submit();
+ assert.equal(f.records.size,1);const id=[...f.records.keys()][0];assert.equal(f.q('#detail-name').textContent,'Apple purée');
+ await f.click('#quantity-open');f.fill('#quantity-value','0');await f.click('#quantity-save');
+ assert.equal(f.records.get(id).quantity,0);assert.equal(f.records.size,1);
+ f.q('#status-filter').value='used';f.q('#status-filter').dispatchEvent(new f.w.Event('change'));
+ assert.equal(f.q('#food-list').children.length,1);
+ await f.click('#edit-details');f.fill('#food-quantity','4');await f.submit();assert.equal(f.records.get(id).quantity,4);
+ await f.click('#remove-food');await f.click('#cancel-delete');assert.equal(f.records.size,1);
+ await f.click('#remove-food');await f.click('#confirm-delete');assert.equal(f.records.size,0);
+ }finally{f.dom.window.close();}
 });
-test('DOM failures retain form input and distinguish failed reads from empty inventory',async()=>{
-  const f=await setup();const {q,state,click,enter,submit,dom}=f;
-  try {
-    await click('#add-food');enter();state.failWrite=true;await submit();
-    assert.equal(q('#food-name').value,'Apple purée');assert.equal(q('#food-unit').value,'pouch');assert.equal(q('#form-view').hidden,false);assert.equal(q('#form-status').dataset.error,'true');
-    state.failWrite=false;await submit();assert.equal(f.records.size,1);
-    state.failRead=true;await click('#refresh-list');assert.equal(q('#food-list').children.length,0);assert.equal(q('#empty-state').hidden,true);assert.equal(q('#food-count').textContent,'Unavailable');
-    state.failRead=false;await click('#refresh-list');assert.equal(q('#food-list').children.length,1);
-  } finally {dom.window.close();}
+test('save errors retain food and optional details; retry preserves draft',async()=>{
+ const f=await setup();try{await f.click('#add-food');await f.click('#manual-method');f.enter();f.state.failWrite=true;await f.submit();
+ assert.equal(f.q('#optional-view').hidden,false);assert.equal(f.q('#food-name').value,'Apple purée');assert.match(f.q('#save-status').textContent,/failure/);
+ f.state.failWrite=false;await f.submit();assert.equal(f.records.size,1);
+ }finally{f.dom.window.close();}
 });
-test('DOM legacy handling and text rendering do not invent details or execute markup',async()=>{
-  const f=await setup([{_id:'eeeeeeeeeeeeeeeeeeeeeeee',name:'<img src=x onerror=alert(1)>',quantity:1}]);
-  try {
-    assert.equal(f.q('#food-list img'),null);assert.match(f.q('.food-name').textContent,/<img/);assert.match(f.q('.food-meta').textContent,/Type not recorded/);assert.match(f.q('.food-quantity').textContent,/unit not recorded/);
-    await f.click('.edit-item');assert.equal(f.q('#food-unit').value,'');await f.submit();assert.equal(f.q('#food-unit').getAttribute('aria-invalid'),'true');
-    f.fill('#food-type','Other');f.fill('#food-unit','container');f.fill('#food-location','Fridge');await f.submit();assert.equal(f.records.get('eeeeeeeeeeeeeeeeeeeeeeee').unit,'container');
-  }finally{f.dom.window.close();}
+test('food card renders names as text and caregiver never gets delete control',async()=>{
+ const f=await setup([{_id:'eeeeeeeeeeeeeeeeeeeeeeee',name:'<img src=x onerror=alert(1)>',quantity:1,unit:'container',location:'Fridge',food_type:'Other'}],{role:'caregiver',headers:async()=>({})});
+ try{assert.equal(f.q('#food-list img'),null);assert.match(f.q('.food-card h2').textContent,/<img/);await f.click('.food-card');assert.equal(f.q('#remove-food').hidden,true);}
+ finally{f.dom.window.close();}
+});
+test('combined location/type/recipient filters and cancelled draft leave stored records alone',async()=>{
+ const f=await setup([{_id:'eeeeeeeeeeeeeeeeeeeeeeee',name:'Soup',quantity:1,unit:'container',location:'Freezer',food_type:'Other',recipient:'Mia'}]);
+ try{f.fill('#location-filter','Fridge');await f.click('#apply-filters');assert.equal(f.q('#no-results').hidden,false);await f.click('[data-clear-filters]');assert.equal(f.q('#food-list').children.length,1);await f.click('#add-food');await f.click('#manual-method');f.enter();await f.click('#cancel-edit');assert.equal(f.records.size,1);}
+ finally{f.dom.window.close();}
 });
 
-test('unsaved edit: stay, discard, and return through home without changing stored data', async()=>{
-  const id='dddddddddddddddddddddddd';
-  const f=await setup([{_id:id,name:'Soup',quantity:2,food_type:'Other',unit:'container',location:'Fridge'}]);
-  try{
-    await f.click('.edit-item');f.fill('#food-quantity','3');
-    let prompts=0;f.w.confirm=()=>{prompts++;return false;};
-    await f.click('#back-to-inventory');
-    assert.equal(f.q('#form-view').hidden,false);assert.equal(f.q('#food-quantity').value,'3');
-    await f.click('#home');assert.equal(f.q('#form-view').hidden,false);
-    f.w.confirm=()=>{prompts++;return true;};await f.click('#cancel-edit');
-    assert.equal(f.q('#inventory-view').hidden,false);assert.equal(f.records.get(id).quantity,2);assert.equal(prompts,3);
-    await f.click('.edit-item');f.w.confirm=()=>{throw new Error('Unchanged form must not prompt');};
-    await f.click('#back-to-inventory');assert.equal(f.q('#inventory-view').hidden,false);
-  }finally{f.dom.window.close();}
+test('blank quantity is rejected instead of silently marking food Used up',async()=>{
+ const f=await setup([{_id:'eeeeeeeeeeeeeeeeeeeeeeee',name:'Soup',quantity:2,unit:'container',location:'Fridge',food_type:'Other'}]);
+ try{await f.click('.food-card');await f.click('#quantity-open');f.fill('#quantity-value','');await f.click('#quantity-save');assert.equal([...f.records.values()][0].quantity,2);assert.match(f.q('#quantity-status').textContent,/whole quantity/);}
+ finally{f.dom.window.close();}
 });
-test('same food in two locations creates independent records; cancelling add creates none', async()=>{
- const f=await setup();try{
-   await f.click('#add-food');f.enter({'#food-name':'Soup','#food-type':'Other','#food-unit':'container','#food-location':'Fridge'});await f.submit();
-   await f.click('#add-food');f.enter({'#food-name':'Soup','#food-type':'Other','#food-unit':'container','#food-location':'Freezer'});await f.submit();
-   assert.equal(f.records.size,2);const rows=[...f.records.values()];assert.notEqual(rows[0]._id,rows[1]._id);
-   assert.deepEqual(rows.map(x=>x.location),['Fridge','Freezer']);
-   await f.click('.edit-item');f.fill('#food-quantity','7');await f.submit();
-   assert.equal([...f.records.values()][0].quantity,7);assert.equal([...f.records.values()][1].quantity,3);
-   await f.click('#add-food');f.enter();await f.click('#cancel-edit');assert.equal(f.records.size,2);assert.equal(f.q('#inventory-view').hidden,false);
- }finally{f.dom.window.close();}
+test('camera scanning fills product digits without lookup, stops stream and leaves inventory untouched',async()=>{
+ const f=await setup();let stops=0;try{f.scannerOverrides.media=async constraints=>{assert.equal(constraints.audio,false);assert.equal(constraints.video.width.ideal,1920);return {getTracks:()=>[{stop(){stops++;}}]};};f.scannerOverrides.read=async()=>[{text:'0015000047306',isValid:true}];await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.equal(f.q('#barcode-number').value,'0015000047306');assert.match(f.q('#camera-status').textContent,/Barcode found/);assert.equal(stops,1);assert.equal(f.q('#scanner-video').hidden,true);assert.equal(f.records.size,0);}finally{f.dom.window.close();}
+});
+test('camera denial preserves manual barcode and photo fallback',async()=>{
+ const f=await setup();try{f.scannerOverrides.media=async()=>{const e=Error();e.name='NotAllowedError';throw e;};await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.match(f.q('#camera-status').textContent,/denied/);assert.equal(f.q('#barcode-number').disabled,false);assert.equal(f.q('#barcode-photo-open').disabled,false);assert.equal(f.q('#camera-start').hidden,false);}finally{f.dom.window.close();}
 });
