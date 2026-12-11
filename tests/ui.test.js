@@ -4,8 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { createHandlers } from '../server/handlers.js';
 import * as options from '../public/options.js';
+import {createCameraScanner} from '../public/scanner.js';
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/, '');
+const app = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import[^\n]+\n/gm, '');
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
 async function setup(seed = [], access = {role:'admin',headers:async()=>({})}) {
   const records = new Map(seed.map(item => [item._id,item])); let seq=0;
@@ -27,14 +28,15 @@ async function setup(seed = [], access = {role:'admin',headers:async()=>({})}) {
     const request=new Request(new URL(url,'http://localhost'),{method,headers:opts.headers,...(opts.body?{body:opts.body}:{})});
     return method==='GET'?handlers.list(request):handlers.item(request);
   };
-  w.AbortSignal=AbortSignal;
-  await new w.Function('FOOD_TYPES','LOCATIONS','UNITS','TYPE_LABELS','quantityLabel',`return (async()=>{${app}\n})();`)(options.FOOD_TYPES,options.LOCATIONS,options.UNITS,options.TYPE_LABELS,options.quantityLabel);
+  w.AbortSignal=AbortSignal;w.ZXingWASM={prepareZXingModule:async()=>{},readBarcodes:async()=>[]};let scannerOverrides={};const scannerFactory=config=>createCameraScanner({...config,engine:{prepareZXingModule:async()=>{},readBarcodes:(...args)=>scannerOverrides.read?.(...args)||[]},media:{getUserMedia:(...args)=>scannerOverrides.media(...args)}});
+  w.HTMLMediaElement.prototype.play=async function(){};Object.defineProperty(w.HTMLVideoElement.prototype,'videoWidth',{get:()=>1280});Object.defineProperty(w.HTMLVideoElement.prototype,'videoHeight',{get:()=>720});w.HTMLCanvasElement.prototype.getContext=()=>({drawImage(){},getImageData(){return {data:new Uint8ClampedArray(4),width:1,height:1};}});
+  await new w.Function('createCameraScanner','FOOD_TYPES','LOCATIONS','UNITS','TYPE_LABELS','quantityLabel',`return (async()=>{${app}\n})();`)(scannerFactory,options.FOOD_TYPES,options.LOCATIONS,options.UNITS,options.TYPE_LABELS,options.quantityLabel);
   const q=s=>w.document.querySelector(s);
   const fill=(selector,value)=>{q(selector).value=value;q(selector).dispatchEvent(new w.Event('input',{bubbles:true}));};
   const click=async selector=>{q(selector).click();await flush();};
   const submit=async()=>{q('#food-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await flush(); if(!q('#optional-view').hidden){q('#optional-form').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await flush();}};
   const enter=(values={})=>{for(const [selector,value] of Object.entries({'#food-name':'Apple purée','#food-type':'Puree','#food-quantity':'3','#food-unit':'pouch','#food-location':'Cupboard',...values}))fill(selector,value);};
-  return {dom,w,q,records,state,fill,click,submit,enter};
+  return {dom,w,q,records,state,fill,click,submit,enter,scannerOverrides};
 }
 
 test('approved UI: review and optional details save, edit, Used up retains ID, filters, delete',async()=>{
@@ -72,13 +74,9 @@ test('blank quantity is rejected instead of silently marking food Used up',async
  try{await f.click('.food-card');await f.click('#quantity-open');f.fill('#quantity-value','');await f.click('#quantity-save');assert.equal([...f.records.values()][0].quantity,2);assert.match(f.q('#quantity-status').textContent,/whole quantity/);}
  finally{f.dom.window.close();}
 });
-test('camera scanning accepts product digits, populates input without network lookup and stops on back',async()=>{
- const f=await setup();let stops=0;const controls={stop:()=>{stops++;}};
- try{Object.defineProperty(f.w.navigator,'mediaDevices',{value:{getUserMedia:()=>{}}});f.w.ZXingBrowser={BrowserMultiFormatReader:class{async decodeFromConstraints(constraints,video,callback){assert.equal(constraints.audio,false);callback({getText:()=> '0015000047306'},null,controls);return controls;}}};
- await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.equal(f.q('#barcode-number').value,'0015000047306');assert.match(f.q('#camera-status').textContent,/Barcode found/);assert.ok(stops>0);assert.equal(f.q('#scanner-video').hidden,true);assert.equal(f.records.size,0);
- }finally{f.dom.window.close();}
+test('camera scanning fills product digits without lookup, stops stream and leaves inventory untouched',async()=>{
+ const f=await setup();let stops=0;try{f.scannerOverrides.media=async constraints=>{assert.equal(constraints.audio,false);assert.equal(constraints.video.width.ideal,1920);return {getTracks:()=>[{stop(){stops++;}}]};};f.scannerOverrides.read=async()=>[{text:'0015000047306',isValid:true}];await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.equal(f.q('#barcode-number').value,'0015000047306');assert.match(f.q('#camera-status').textContent,/Barcode found/);assert.equal(stops,1);assert.equal(f.q('#scanner-video').hidden,true);assert.equal(f.records.size,0);}finally{f.dom.window.close();}
 });
-test('camera denial preserves manual barcode fallback',async()=>{
- const f=await setup();try{Object.defineProperty(f.w.navigator,'mediaDevices',{value:{getUserMedia:()=>{}}});f.w.ZXingBrowser={BrowserMultiFormatReader:class{async decodeFromConstraints(){const e=Error();e.name='NotAllowedError';throw e;}}};await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.match(f.q('#camera-status').textContent,/denied/);assert.equal(f.q('#barcode-number').disabled,false);assert.equal(f.q('#camera-start').hidden,false);}
- finally{f.dom.window.close();}
+test('camera denial preserves manual barcode and photo fallback',async()=>{
+ const f=await setup();try{f.scannerOverrides.media=async()=>{const e=Error();e.name='NotAllowedError';throw e;};await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.match(f.q('#camera-status').textContent,/denied/);assert.equal(f.q('#barcode-number').disabled,false);assert.equal(f.q('#barcode-photo-open').disabled,false);assert.equal(f.q('#camera-start').hidden,false);}finally{f.dom.window.close();}
 });

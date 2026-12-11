@@ -1,12 +1,13 @@
 import { TYPE_LABELS, quantityLabel } from './options.js';
+import { createCameraScanner } from './scanner.js';
 const access = await window.fridgeAuthReady;
 const $ = s => document.querySelector(s);
 let items=[], selected=null, editId=null, photo='', used=false, busy=false;
 const form=$('#food-form'), optional=$('#optional-form');
 function message(id,text='',error=false){$(id).textContent=text;$(id).dataset.error=String(error);}
 function notice(text){message('#notice',text);setTimeout(()=>message('#notice'),4500);}
-let cameraControls=null,cameraGeneration=0;
-function stopCamera(){cameraGeneration++;cameraControls?.stop();cameraControls=null;const video=$('#scanner-video');for(const track of video?.srcObject?.getTracks()||[])track.stop();if(video){video.srcObject=null;video.hidden=true;}$('#camera-start').hidden=false;$('#camera-stop').hidden=true;}
+const scanner=createCameraScanner({engine:window.ZXingWASM,media:navigator.mediaDevices,document});
+function stopCamera(){scanner.stop();$('#scanner-video').hidden=true;$('#camera-start').hidden=false;$('#camera-stop').hidden=true;}
 function view(id){if(!access)return;if(id!=='barcode-view')stopCamera();for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==id;$('#account-bar').hidden=id!=='inventory-view';window.scrollTo(0,0);}
 for(const b of document.querySelectorAll('[data-back]'))b.onclick=()=>view('inventory-view');
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>view(b.dataset.view);
@@ -73,13 +74,19 @@ $('#member-remove-confirm').onclick=()=>task($('#member-remove-confirm'),async()
 let suggestions=null;
 $('#read-label').onclick=()=>task($('#read-label'),async()=>{if(!photo)throw Error('Choose a label photo first.');message('#photo-status','Reading visible label text…');const data=await api('/api/read-label',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo,consent:true})});suggestions=data.suggestions;$('#label-text').textContent=suggestions.labelText||'No readable label text. Enter details manually.';view('label-view');message('#photo-status');},'#photo-status');
 $('#label-apply').onclick=()=>{if(!suggestions)return;for(const key of ['name','food_type','unit'])if(suggestions[key])form.elements[key].value=suggestions[key];if(suggestions.expiresOn)optional.elements.expiresOn.value=suggestions.expiresOn;view('form-view');message('#form-status','Check the AI suggestions. Quantity, location and recipient must be entered by you.');};
+function barcodeFound(code){stopCamera();$('#barcode-number').value=code;message('#camera-status','Barcode found. Choose Find product to look it up.');}
 $('#camera-start').onclick=async()=>{
- if(!navigator.mediaDevices?.getUserMedia||!window.ZXingBrowser){message('#camera-status','Camera scanning is unavailable here. Enter a barcode below.',true);return;}
- stopCamera();const generation=cameraGeneration;$('#camera-start').hidden=true;$('#camera-stop').hidden=false;const video=$('#scanner-video');video.hidden=false;message('#camera-status','Allow camera access, then hold the barcode inside the preview.');
- try{const reader=new window.ZXingBrowser.BrowserMultiFormatReader();const controls=await reader.decodeFromConstraints({video:{facingMode:{ideal:'environment'}},audio:false},video,(result,error,controls)=>{if(generation!==cameraGeneration){controls?.stop();return;}if(result){const code=result.getText().trim();if(!/^\d{8,14}$/.test(code)){message('#camera-status','Use a food product barcode with 8–14 digits.');return;}$('#barcode-number').value=code;controls.stop();stopCamera();message('#camera-status','Barcode found. Choose Find product to look it up.');}});if(generation!==cameraGeneration)controls.stop();else cameraControls=controls;
- }catch(e){stopCamera();message('#camera-status',e.name==='NotAllowedError'?'Camera access was denied. Enter the barcode manually.':'Camera unavailable. Enter the barcode manually.',true);}
+ stopCamera();$('#camera-start').hidden=true;$('#camera-stop').hidden=false;const video=$('#scanner-video');video.hidden=false;
+ try{await scanner.start(video,{onStatus:text=>message('#camera-status',text),onResult:barcodeFound,onError:text=>{stopCamera();message('#camera-status',text,true);}});}
+ catch(e){stopCamera();message('#camera-status',e.name==='NotAllowedError'?'Camera access was denied. Use a barcode photo or enter the digits.':e.message||'Camera unavailable. Use a barcode photo or enter the digits.',true);}
 };
-$('#camera-stop').onclick=()=>{stopCamera();message('#camera-status','Camera stopped. You can enter the barcode below.');};
+$('#camera-stop').onclick=()=>{stopCamera();message('#camera-status','Camera stopped. You can use a photo or enter the barcode below.');};
+$('#barcode-photo-open').onclick=()=>{stopCamera();$('#barcode-photo').click();};
+$('#barcode-photo').onchange=async event=>{
+ const file=event.target.files[0];if(!file)return;stopCamera();const button=$('#barcode-photo-open');button.disabled=true;message('#camera-status','Reading barcode photo on this device…');
+ try{if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10000000)throw Error('Choose a JPG, PNG or WebP photo under 10 MB.');const bitmap=await createImageBitmap(file);let frame;try{const scale=Math.min(1,2400/Math.max(bitmap.width,bitmap.height));const canvas=document.createElement('canvas');canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle='#ffffff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);frame=ctx.getImageData(0,0,canvas.width,canvas.height);}finally{bitmap.close();}const code=await scanner.readPhoto(frame);if(!code)throw Error('No readable product barcode in this photo. Show the whole barcode sharply, reduce glare, or enter the digits.');barcodeFound(code);}
+ catch(e){message('#camera-status',e.message||'Barcode photo could not be read. Enter the digits below.',true);}finally{button.disabled=false;event.target.value='';}
+};
 window.addEventListener('pagehide',stopCamera);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
 $('#barcode-form').onsubmit=e=>{e.preventDefault();task(e.submitter,async()=>{message('#barcode-status','Looking up product…');const code=$('#barcode-number').value.trim();if(!/^\d{8,14}$/.test(code))throw Error('Enter an 8–14 digit barcode.');const response=await fetch('https://world.openfoodfacts.org/api/v2/product/'+code+'.json?fields=product_name,product_name_en',{signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error('Product lookup is unavailable. Enter food manually.');const data=await response.json();if(data.status!==1)throw Error('Product not found. Try another barcode or enter food manually.');form.elements.name.value=data.product?.product_name_en||data.product?.product_name||'';view('form-view');message('#form-status','Product name from Open Food Facts. Check all details and enter the household quantity.');message('#barcode-status');},'#barcode-status');};
