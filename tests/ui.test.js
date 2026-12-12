@@ -80,3 +80,12 @@ test('camera scanning fills product digits without lookup, stops stream and leav
 test('camera denial preserves manual barcode and photo fallback',async()=>{
  const f=await setup();try{f.scannerOverrides.media=async()=>{const e=Error();e.name='NotAllowedError';throw e;};await f.click('#add-food');await f.click('#barcode-method');await f.click('#camera-start');assert.match(f.q('#camera-status').textContent,/denied/);assert.equal(f.q('#barcode-number').disabled,false);assert.equal(f.q('#barcode-photo-open').disabled,false);assert.equal(f.q('#camera-start').hidden,false);}finally{f.dom.window.close();}
 });
+
+test('barcode lookup distinguishes a missing product from a service failure and never saves food',async()=>{
+ const f=await setup();try{
+  await f.click('#add-food');await f.click('#barcode-method');f.fill('#barcode-number','0067000004643');
+  f.w.fetch=async()=>Response.json({status:0},{status:404});await f.click('#barcode-form button');assert.match(f.q('#barcode-status').textContent,/Product not found in Open Food Facts/);assert.equal(f.q('#barcode-view').hidden,false);
+  f.w.fetch=async()=>Response.json({error:'unavailable'},{status:503});await f.click('#barcode-form button');assert.match(f.q('#barcode-status').textContent,/unavailable/);
+  f.w.fetch=async()=>Response.json({status:1,product:{product_name:'Test food'}});await f.click('#barcode-form button');assert.equal(f.q('#food-name').value,'Test food');assert.equal(f.q('#form-view').hidden,false);assert.equal(f.records.size,0);
+ }finally{f.dom.window.close();}
+});
