@@ -6,8 +6,8 @@ let items=[], selected=null, editId=null, photo='', used=false, busy=false;
 const form=$('#food-form'), optional=$('#optional-form');
 function message(id,text='',error=false){$(id).textContent=text;$(id).dataset.error=String(error);}
 function notice(text){message('#notice',text);setTimeout(()=>message('#notice'),4500);}
-const scanner=createCameraScanner({engine:window.ZXingWASM,media:navigator.mediaDevices,document});
-function stopCamera(){scanner.stop();$('#scanner-video').hidden=true;$('#camera-start').hidden=false;$('#camera-stop').hidden=true;}
+const scanner=createCameraScanner({engine:window.FridgeBarcode,media:navigator.mediaDevices,document});
+function stopCamera(){scanner.stop();$('#scanner-freeze').hidden=true;$('#scanner-video').hidden=true;$('#camera-start').hidden=false;$('#camera-stop').hidden=true;}
 function view(id){if(!access)return;if(id!=='barcode-view')stopCamera();for(const s of document.querySelectorAll('main>section'))s.hidden=s.id!==id;$('#account-bar').hidden=id!=='inventory-view';window.scrollTo(0,0);}
 for(const b of document.querySelectorAll('[data-back]'))b.onclick=()=>view('inventory-view');
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>view(b.dataset.view);
@@ -74,7 +74,7 @@ $('#member-remove-confirm').onclick=()=>task($('#member-remove-confirm'),async()
 let suggestions=null;
 $('#read-label').onclick=()=>task($('#read-label'),async()=>{if(!photo)throw Error('Choose a label photo first.');message('#photo-status','Reading visible label text…');const data=await api('/api/read-label',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo,consent:true})});suggestions=data.suggestions;$('#label-text').textContent=suggestions.labelText||'No readable label text. Enter details manually.';view('label-view');message('#photo-status');},'#photo-status');
 $('#label-apply').onclick=()=>{if(!suggestions)return;for(const key of ['name','food_type','unit'])if(suggestions[key])form.elements[key].value=suggestions[key];if(suggestions.expiresOn)optional.elements.expiresOn.value=suggestions.expiresOn;view('form-view');message('#form-status','Check the AI suggestions. Quantity, location and recipient must be entered by you.');};
-function barcodeFound(code){stopCamera();$('#barcode-number').value=code;message('#camera-status','Barcode found. Choose Find product to look it up.');}
+function barcodeFound(code,frame){stopCamera();if(frame){const canvas=$('#scanner-freeze');canvas.width=frame.width;canvas.height=frame.height;canvas.getContext('2d').drawImage(frame,0,0);canvas.hidden=false;}$('#barcode-number').value=code;message('#camera-status','Barcode found. Choose Find product to look it up.');}
 $('#camera-start').onclick=async()=>{
  stopCamera();$('#camera-start').hidden=true;$('#camera-stop').hidden=false;const video=$('#scanner-video');video.hidden=false;
  try{await scanner.start(video,{onStatus:text=>message('#camera-status',text),onResult:barcodeFound,onError:text=>{stopCamera();message('#camera-status',text,true);}});}
